@@ -1,0 +1,196 @@
+{
+  "name": "Process Entry",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "entry-created",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook-trigger",
+      "name": "Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [250, 300]
+    },
+    {
+      "parameters": {
+        "functionCode": "// Validate and extract payload\nconst payload = $input.item.json.body;\n\nif (!payload.entryId || !payload.userId) {\n  throw new Error('Missing required fields: entryId, userId');\n}\n\nreturn {\n  json: {\n    entryId: payload.entryId,\n    userId: payload.userId,\n    title: payload.title || 'Untitled',\n    summary: payload.summary || '',\n    tags: payload.tags || [],\n    imageUrl: payload.imageUrl || null\n  }\n};"
+      },
+      "id": "validate-payload",
+      "name": "Validate Payload",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [450, 300]
+    },
+    {
+      "parameters": {
+        "databaseId": "{{$env.NOTION_DATABASE_ID}}",
+        "title": "={{$json.title}}",
+        "propertiesUi": {
+          "propertyValues": [
+            {
+              "key": "Summary",
+              "textContent": "={{$json.summary}}"
+            },
+            {
+              "key": "Tags",
+              "multiSelectValue": "={{$json.tags}}"
+            },
+            {
+              "key": "Entry ID",
+              "textContent": "={{$json.entryId}}"
+            },
+            {
+              "key": "User ID",
+              "textContent": "={{$json.userId}}"
+            },
+            {
+              "key": "Created",
+              "dateValue": "={{new Date().toISOString()}}"
+            }
+          ]
+        }
+      },
+      "id": "notion-create-page",
+      "name": "Create Notion Page",
+      "type": "n8n-nodes-base.notion",
+      "typeVersion": 2,
+      "position": [650, 300],
+      "credentials": {
+        "notionApi": {
+          "id": "1",
+          "name": "Notion API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "={{$env.API_URL}}/api/integrations/notion/callback",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-N8n-Signature",
+              "value": "={{$env.N8N_WEBHOOK_SECRET}}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "entryId",
+              "value": "={{$json.entryId}}"
+            },
+            {
+              "name": "notionPageId",
+              "value": "={{$node[\"Create Notion Page\"].json.id}}"
+            },
+            {
+              "name": "status",
+              "value": "created"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "callback-api",
+      "name": "Callback API",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [850, 300]
+    },
+    {
+      "parameters": {
+        "functionCode": "// Check if confidence is below threshold\nconst confidence = $json.confidence || 1.0;\nconst threshold = 0.7;\n\nif (confidence < threshold) {\n  return {\n    json: {\n      ...$ json,\n      needsReview: true,\n      reason: `Low confidence: ${(confidence * 100).toFixed(0)}%`\n    }\n  };\n}\n\nreturn { json: { ...$json, needsReview: false } };"
+      },
+      "id": "check-confidence",
+      "name": "Check Confidence",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [650, 500]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{$json.needsReview}}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "if-needs-review",
+      "name": "If Needs Review",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [850, 500]
+    },
+    {
+      "parameters": {
+        "channel": "#ai-review",
+        "text": "⚠️ Entry needs human review\n\n*Entry ID:* {{$json.entryId}}\n*Reason:* {{$json.reason}}\n*Summary:* {{$json.summary}}\n\n<{{$env.WEB_URL}}/dashboard/review/{{$json.entryId}}|Review Now>",
+        "otherOptions": {}
+      },
+      "id": "slack-notification",
+      "name": "Slack Notification",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 1,
+      "position": [1050, 600],
+      "credentials": {
+        "slackApi": {
+          "id": "2",
+          "name": "Slack API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ {\"success\": true, \"entryId\": $json.entryId} }}"
+      },
+      "id": "respond-webhook",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [1050, 300]
+    }
+  ],
+  "connections": {
+    "Webhook Trigger": {
+      "main": [[{ "node": "Validate Payload", "type": "main", "index": 0 }]]
+    },
+    "Validate Payload": {
+      "main": [
+        [
+          { "node": "Create Notion Page", "type": "main", "index": 0 },
+          { "node": "Check Confidence", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Create Notion Page": {
+      "main": [[{ "node": "Callback API", "type": "main", "index": 0 }]]
+    },
+    "Callback API": {
+      "main": [[{ "node": "Respond to Webhook", "type": "main", "index": 0 }]]
+    },
+    "Check Confidence": {
+      "main": [[{ "node": "If Needs Review", "type": "main", "index": 0 }]]
+    },
+    "If Needs Review": {
+      "main": [[{ "node": "Slack Notification", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {},
+  "staticData": null,
+  "tags": [],
+  "triggerCount": 0,
+  "updatedAt": "2025-10-27T00:00:00.000Z",
+  "versionId": "1"
+}
+

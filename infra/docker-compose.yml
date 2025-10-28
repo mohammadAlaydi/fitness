@@ -1,0 +1,110 @@
+version: '3.8'
+
+services:
+  # Redis for caching and rate limiting
+  redis:
+    image: redis:7-alpine
+    container_name: ai-redis
+    ports:
+      - '6379:6379'
+    volumes:
+      - redis-data:/data
+    command: redis-server --appendonly yes
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 10s
+      timeout: 3s
+      retries: 3
+
+  # MinIO for S3-compatible local storage
+  minio:
+    image: minio/minio:latest
+    container_name: ai-minio
+    ports:
+      - '9000:9000'
+      - '9001:9001'
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    volumes:
+      - minio-data:/data
+    command: server /data --console-address ":9001"
+    healthcheck:
+      test: ['CMD', 'curl', '-f', 'http://localhost:9000/minio/health/live']
+      interval: 10s
+      timeout: 3s
+      retries: 3
+
+  # Create MinIO buckets on startup
+  minio-setup:
+    image: minio/mc:latest
+    container_name: ai-minio-setup
+    depends_on:
+      - minio
+    entrypoint: >
+      /bin/sh -c "
+      until /usr/bin/mc config host add minio http://minio:9000 minioadmin minioadmin; do
+        echo 'Waiting for MinIO...'
+        sleep 1
+      done;
+      /usr/bin/mc mb minio/uploads --ignore-existing;
+      /usr/bin/mc mb minio/processed --ignore-existing;
+      /usr/bin/mc mb minio/thumbnails --ignore-existing;
+      /usr/bin/mc anonymous set download minio/uploads;
+      /usr/bin/mc anonymous set download minio/processed;
+      echo 'MinIO buckets created successfully';
+      "
+
+  # n8n workflow automation
+  n8n:
+    image: n8nio/n8n:latest
+    container_name: ai-n8n
+    ports:
+      - '5678:5678'
+    environment:
+      - N8N_BASIC_AUTH_ACTIVE=true
+      - N8N_BASIC_AUTH_USER=admin
+      - N8N_BASIC_AUTH_PASSWORD=admin123
+      - N8N_HOST=0.0.0.0
+      - N8N_PORT=5678
+      - N8N_PROTOCOL=http
+      - WEBHOOK_URL=http://localhost:5678/
+      - GENERIC_TIMEZONE=America/New_York
+    volumes:
+      - n8n-data:/home/node/.n8n
+      - ../flows:/flows:ro
+    healthcheck:
+      test: ['CMD', 'wget', '--spider', '-q', 'http://localhost:5678/healthz']
+      interval: 10s
+      timeout: 3s
+      retries: 3
+
+  # Postgres (optional local instance; use Supabase for production)
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: ai-postgres
+    ports:
+      - '5432:5432'
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: ai_services
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ../services/api/src/db/sql:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U postgres']
+      interval: 10s
+      timeout: 3s
+      retries: 3
+
+volumes:
+  redis-data:
+  minio-data:
+  n8n-data:
+  postgres-data:
+
+networks:
+  default:
+    name: ai-services-network
+
